@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Drive Hub Ultimate - Real Cars</title>
+<style>
+html, body { margin:0; padding:0; overflow:hidden; height:100%; background:#111; font-family:sans-serif; }
+canvas { display:block; background:#222; }
+#ui { position:absolute; top:10px; left:10px; color:#fff; z-index:10; }
+#carSelection, #switchCityPanel { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); background:rgba(0,0,0,0.85); padding:20px; border-radius:12px; display:flex; flex-direction:column; align-items:center; }
+#carSelection button, #switchCityPanel button { margin:5px; padding:10px 16px; border:none; border-radius:8px; background:#0ea5a0; color:#012; font-weight:bold; cursor:pointer; }
+#joystick { position:absolute; bottom:50px; left:50px; width:100px; height:100px; background:rgba(255,255,255,0.1); border-radius:50%; touch-action:none; }
+#switchCityBtn { position:absolute; top:10px; right:10px; padding:8px 12px; background:#0ea5a0; color:#012; border:none; border-radius:8px; font-weight:bold; cursor:pointer; z-index:10; display:none;}
+#miniMap { position:absolute; bottom:10px; right:10px; width:120px; height:120px; background:rgba(0,0,0,0.6); border:2px solid #fff; border-radius:8px; }
+</style>
+</head>
+<body>
+
+<canvas id="gameCanvas"></canvas>
+
+<div id="ui">
+  <div>Distance: <span id="distance">0</span> m</div>
+  <div>Collisions: <span id="collisions">0</span></div>
+</div>
+
+<div id="carSelection">
+  <h2 style="color:#fff;">Select Your Car</h2>
+  <div id="carButtons"></div>
+</div>
+
+<div id="switchCityPanel" style="display:none;">
+  <h3 style="color:#fff;">Choose a City</h3>
+  <div id="switchCityButtons"></div>
+  <button onclick="document.getElementById('switchCityPanel').style.display='none'">Cancel</button>
+</div>
+
+<button id="switchCityBtn" onclick="document.getElementById('switchCityPanel').style.display='flex'">Switch City</button>
+<canvas id="miniMap"></canvas>
+<div id="joystick"></div>
+
+<script>
+// --- Canvas Setup ---
+const canvas=document.getElementById('gameCanvas');
+const ctx=canvas.getContext('2d');
+let W=window.innerWidth,H=window.innerHeight;
+canvas.width=W; canvas.height=H;
+window.addEventListener('resize',()=>{ W=window.innerWidth; H=window.innerHeight; canvas.width=W; canvas.height=H; });
+
+// --- Cities ---
+const cities={
+  LA:{name:'Los Angeles', color:'#0f4', roads:[], buildings:[], landmarks:[], start:{x:150,y:150}},
+  SF:{name:'San Francisco', color:'#4af', roads:[], buildings:[], landmarks:[], start:{x:150,y:150}},
+  SD:{name:'San Diego', color:'#fa4', roads:[], buildings:[], landmarks:[], start:{x:150,y:150}}
+};
+function generateCity(city){
+  const roads=[], buildings=[], landmarks=[];
+  const gridSize=100, cols=8, rows=6;
+  for(let i=0;i<=cols;i++) roads.push({x:i*gridSize,y:0,w:2,h:rows*gridSize,vertical:true});
+  for(let i=0;i<=rows;i++) roads.push({x:0,y:i*gridSize,w:cols*gridSize,h:2,vertical:false});
+  for(let i=0;i<15;i++){
+    const w=50+Math.random()*50,h=50+Math.random()*50;
+    const x=Math.random()*(cols*gridSize-w),y=Math.random()*(rows*gridSize-h);
+    buildings.push({x,y,w,h,color:'#888'});
+  }
+  for(let i=0;i<3;i++){
+    const size=40,x=Math.random()*(cols*gridSize-size),y=Math.random()*(rows*gridSize-size);
+    landmarks.push({x,y,w:size,h:size,color:'#ff0'});
+  }
+  city.roads=roads; city.buildings=buildings; city.landmarks=landmarks;
+}
+Object.values(cities).forEach(generateCity);
+let currentCity=cities.LA;
+
+// --- Cars with sprites ---
+const carList=[
+  {name:'Sedan', sprite:'sedan.png', speed:2, handling:1},
+  {name:'SUV', sprite:'suv.png', speed:1.8, handling:0.9},
+  {name:'Sports Car', sprite:'sportscar.png', speed:3, handling:1.2}
+];
+let selectedCar=null;
+const carButtonsDiv=document.getElementById('carButtons');
+
+carList.forEach(car=>{
+  const img=new Image(); img.src=car.sprite; car.img=img;
+  const btn=document.createElement('button'); btn.textContent=car.name;
+  btn.addEventListener('click',()=>{
+    selectedCar={...car,...currentCity.start,angle:0,vx:0,vy:0};
+    document.getElementById('carSelection').style.display='none';
+    document.getElementById('switchCityBtn').style.display='block';
+    setupSwitchCityButtons();
+    startGame();
+  });
+  carButtonsDiv.appendChild(btn);
+});
+
+// --- Switch City ---
+function setupSwitchCityButtons(){
+  const div=document.getElementById('switchCityButtons'); div.innerHTML='';
+  Object.values(cities).forEach(city=>{
+    const btn=document.createElement('button'); btn.textContent=city.name;
+    btn.addEventListener('click',()=>{
+      currentCity=city; selectedCar.x=city.start.x; selectedCar.y=city.start.y;
+      selectedCar.vx=0; selectedCar.vy=0; distance=0; collisions=0;
+      document.getElementById('distance').textContent=distance;
+      document.getElementById('collisions').textContent=collisions;
+      document.getElementById('switchCityPanel').style.display='none';
+    });
+    div.appendChild(btn);
+  });
+}
+
+// --- Controls ---
+let keys={}, joystickDir={x:0,y:0};
+document.addEventListener('keydown',e=>{ keys[e.key.toLowerCase()]=true; });
+document.addEventListener('keyup',e=>{ keys[e.key.toLowerCase()]=false; });
+const joystick=document.getElementById('joystick');
+joystick.addEventListener('touchstart',e=>{ e.preventDefault(); });
+joystick.addEventListener('touchmove',e=>{
+  const t=e.touches[0]; const r=joystick.getBoundingClientRect();
+  joystickDir.x=(t.clientX-r.left-r.width/2)/50; joystickDir.y=(t.clientY-r.top-r.height/2)/50;
+});
+joystick.addEventListener('touchend',e=>{ joystickDir.x=0; joystickDir.y=0; });
+
+// --- Game State ---
+let distance=0, collisions=0;
+
+// --- Game Loop ---
+function startGame(){ requestAnimationFrame(gameLoop); }
+function gameLoop(){ update(); render(); requestAnimationFrame(gameLoop); }
+
+// --- Update ---
+function update(){
+  if(!selectedCar||!currentCity) return;
+
+  if(keys['w']||keys['arrowup']||joystickDir.y<-0.2){ selectedCar.vx+=Math.cos(selectedCar.angle)*selectedCar.speed*0.2; selectedCar.vy+=Math.sin(selectedCar.angle)*selectedCar.speed*0.2; }
+  if(keys['s']||keys['arrowdown']||joystickDir.y>0.2){ selectedCar.vx-=Math.cos(selectedCar.angle)*selectedCar.speed*0.1; selectedCar.vy-=Math.sin(selectedCar.angle)*selectedCar.speed*0.1; }
+  if(keys['a']||keys['arrowleft']||joystickDir.x<-0.2) selectedCar.angle-=0.03*selectedCar.handling;
+  if(keys['d']||keys['arrowright']||joystickDir.x>0.2) selectedCar.angle+=0.03*selectedCar.handling;
+
+  selectedCar.vx*=0.95; selectedCar.vy*=0.95;
+  selectedCar.x+=selectedCar.vx; selectedCar.y+=selectedCar.vy;
+
+  distance+=Math.hypot(selectedCar.vx,selectedCar.vy);
+  document.getElementById('distance').textContent=Math.floor(distance);
+
+  // Collision with buildings
+  currentCity.buildings.forEach(b=>{
+    if(selectedCar.x+15>b.x && selectedCar.x-15<b.x+b.w && selectedCar.y+30>b.y && selectedCar.y-30<b.y+b.h){
+      selectedCar.vx*=0.3; selectedCar.vy*=0.3; collisions++; document.getElementById('collisions').textContent=collisions;
+    }
+  });
+}
+
+// --- Render ---
+function render(){
+  ctx.clearRect(0,0,W,H);
+
+  // Draw roads
+  ctx.fillStyle=currentCity.color;
+  currentCity.roads.forEach(r=>ctx.fillRect(r.x,r.y,r.w,r.h));
+
+  // Draw buildings
+  currentCity.buildings.forEach(b=>{ ctx.fillStyle=b.color; ctx.fillRect(b.x,b.y,b.w,b.h); });
+
+  // Draw landmarks
+  currentCity.landmarks.forEach(l=>{ ctx.fillStyle=l.color; ctx.fillRect(l.x,l.y,l.w,l.h); });
+
+  // Draw car
+  if(selectedCar){
+    ctx.save();
+    ctx.translate(selectedCar.x,selectedCar.y);
+    ctx.rotate(selectedCar.angle);
+    ctx.drawImage(selectedCar.img,-15,-30,30,60);
+    ctx.restore();
+  }
+
+  // Mini-map
+  const mm=document.getElementById('miniMap'); mm.width=120; mm.height=120;
+  const mmCtx=mm.getContext('2d'); mmCtx.clearRect(0,0,120,120);
+  currentCity.roads.forEach(r=>{ mmCtx.fillStyle='#555'; mmCtx.fillRect(r.x/5,r.y/5,r.w/5,r.h/5); });
+  currentCity.buildings.forEach(b=>{ mmCtx.fillStyle='#888'; mmCtx.fillRect(b.x/5,b.y/5,b.w/5,b.h/5); });
+  currentCity.landmarks.forEach(l=>{ mmCtx.fillStyle='#ff0'; mmCtx.fillRect(l.x/5,l.y/5,l.w/5,l.h/5); });
+  if(selectedCar){ mmCtx.fillStyle='#f0f'; mmCtx.fillRect(selectedCar.x/5-2,selectedCar.y/5-2,4,4); }
+}
+
+// --- Initial City ---
+currentCity=cities.LA;
+</script>
+</body>
+</html>
